@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 """
-対話式・完全一致重複ファイル整理ツール（czkawka_cli を使用）。
+対話式・類似画像整理ツール（czkawka_cli を使用）。
+
+知覚ハッシュで「見た目が似ている画像」を検出します。リサイズ版・再保存版・
+わずかに加工した版なども対象になります（バイト単位の完全一致だけではありません）。
 
 使い方:
-  python3 dedupe.py [--min-size BYTES] [スキャンするディレクトリ ...]
+  python3 dedupe.py [--max-diff N] [--min-size BYTES] [スキャンするディレクトリ ...]
     - 引数でディレクトリを渡せば、そのまま起動してスキャンします。
     - 引数を省略すると、起動後にパスの入力を求めます。
 
 オプション:
+  --max-diff N       類似と判定する最大の差（0〜40）。小さいほど厳密。
+                     省略時は 5（czkawka のデフォルト）。
   --min-size BYTES   検出対象とする最小ファイルサイズ（バイト）。
-                     省略時は 1（= すべてのサイズを対象）。
-                     czkawka 自体のデフォルトは 8192 で、これを指定しないと
-                     8KB 未満のファイル（小さな画像・アイコン等）は黙って無視されます。
+                     省略時は 16384（czkawka のデフォルト）。小さなサムネイルは
+                     知覚ハッシュでの比較に向かないため、既定値のままを推奨します。
 
 流れ:
-  ディレクトリ指定 → スキャン → 重複の一覧表示 → アクション選択 → 実行
+  ディレクトリ指定 → スキャン → 類似画像の一覧表示 → アクション選択 → 実行
   （完全削除を選んだときだけ、最後に y/n の確認があります）
+
+各グループでは「ファイルサイズが最大」の画像を残します（高品質版を保持）。
 
 前提:
   czkawka_cli が PATH 上にあること（brew install czkawka など）。
@@ -28,20 +34,21 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime
 from pathlib import Path
 
 CZKAWKA_BIN = os.environ.get("CZKAWKA_BIN", "czkawka_cli")
-KEEP_STRATEGY = "shortest-path"   # 各グループで「パスが最短」のものを残す
+KEEP_STRATEGY = "largest-size"   # 各グループで「ファイルサイズが最大」のものを残す
+DEFAULT_MAX_DIFF = 5             # czkawka image の max-difference デフォルト
+DEFAULT_MIN_SIZE = 16384         # czkawka image の minimal-file-size デフォルト
 
 
 # ---------- czkawka 実行 & 結果パース ----------
 
-def run_czkawka(roots, json_path, min_size=1):
-    """czkawka_cli dup（HASH＝完全一致）を実行し、結果を pretty JSON で書き出す。"""
-    cmd = [CZKAWKA_BIN, "dup",
+def run_czkawka(roots, json_path, max_diff=DEFAULT_MAX_DIFF, min_size=DEFAULT_MIN_SIZE):
+    """czkawka_cli image（知覚ハッシュ＝類似画像）を実行し、結果を pretty JSON で書き出す。"""
+    cmd = [CZKAWKA_BIN, "image",
            "-d", *[str(r) for r in roots],
-           "-s", "HASH",
+           "-s", str(max_diff),
            "-m", str(min_size),
            "-N",
            "-p", str(json_path)]
@@ -64,7 +71,7 @@ def _path_of(d):
 
 
 def extract_groups(node, groups):
-    """JSONを再帰走査し、'path'を持つオブジェクトの配列を重複グループとして拾う。"""
+    """JSONを再帰走査し、'path'を持つオブジェクトの配列を類似グループとして拾う。"""
     if isinstance(node, list):
         if node and all(isinstance(x, dict) and _path_of(x) for x in node):
             paths = [_path_of(x) for x in node]
@@ -104,6 +111,13 @@ def parse_groups(json_path):
     return groups
 
 
+def _size_of(p):
+    try:
+        return p.stat().st_size
+    except OSError:
+        return 0
+
+
 def choose_keeper(group, strategy):
     if strategy == "oldest":
         return min(group, key=lambda p: p.stat().st_mtime)
@@ -111,7 +125,10 @@ def choose_keeper(group, strategy):
         return max(group, key=lambda p: p.stat().st_mtime)
     if strategy == "alpha":
         return min(group, key=lambda p: str(p))
-    return min(group, key=lambda p: (len(str(p)), str(p)))  # shortest-path
+    if strategy == "shortest-path":
+        return min(group, key=lambda p: (len(str(p)), str(p)))
+    # largest-size: ファイルサイズが最大のものを残す（同サイズならパス最短で安定化）
+    return max(group, key=lambda p: (_size_of(p), -len(str(p))))
 
 
 # ---------- ゴミ箱送り ----------
@@ -138,28 +155,46 @@ def send_to_trash(path):
 # ---------- 対話 ----------
 
 def parse_args():
-    """コマンドライン引数を (min_size, [ディレクトリ...]) に分解する。"""
-    min_size = 1
+    """コマンドライン引数を (max_diff, min_size, [ディレクトリ...]) に分解する。"""
+    max_diff = DEFAULT_MAX_DIFF
+    min_size = DEFAULT_MIN_SIZE
     dirs = []
     argv = sys.argv[1:]
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a == "--min-size":
-            if i + 1 >= len(argv):
-                sys.exit("--min-size には値（バイト数）が必要です。")
-            min_size = _parse_min_size(argv[i + 1])
-            i += 2
-            continue
-        if a.startswith("--min-size="):
-            min_size = _parse_min_size(a.split("=", 1)[1])
+        for name in ("--max-diff", "--min-size"):
+            val = None
+            if a == name:
+                if i + 1 >= len(argv):
+                    sys.exit(f"{name} には値が必要です。")
+                val = argv[i + 1]
+                i += 2
+            elif a.startswith(name + "="):
+                val = a.split("=", 1)[1]
+                i += 1
+            if val is not None:
+                if name == "--max-diff":
+                    max_diff = _parse_max_diff(val)
+                else:
+                    min_size = _parse_min_size(val)
+                break
+        else:
+            if a.startswith("-"):
+                sys.exit(f"不明なオプションです: {a}")
+            dirs.append(a)
             i += 1
-            continue
-        if a.startswith("-"):
-            sys.exit(f"不明なオプションです: {a}")
-        dirs.append(a)
-        i += 1
-    return min_size, dirs
+    return max_diff, min_size, dirs
+
+
+def _parse_max_diff(raw):
+    try:
+        v = int(raw)
+    except ValueError:
+        sys.exit(f"--max-diff には整数を指定してください: {raw}")
+    if not 0 <= v <= 40:
+        sys.exit("--max-diff は 0〜40 の範囲で指定してください。")
+    return v
 
 
 def _parse_min_size(raw):
@@ -283,23 +318,23 @@ def do_delete(movers):
 
 
 def main():
-    min_size, dirs = parse_args()
+    max_diff, min_size, dirs = parse_args()
     roots = ask_directories(dirs)
     for r in roots:
         if not r.is_dir():
             sys.exit(f"ディレクトリが存在しません: {r}")
 
-    tmp = tempfile.NamedTemporaryFile(prefix="czkawka_dup_", suffix=".json", delete=False)
+    tmp = tempfile.NamedTemporaryFile(prefix="czkawka_image_", suffix=".json", delete=False)
     tmp.close()
     json_path = Path(tmp.name)
     print(f"\nスキャン中... ({', '.join(str(r) for r in roots)})")
-    print(f"  検出対象の最小ファイルサイズ: {min_size} バイト")
-    run_czkawka(roots, json_path, min_size)
+    print(f"  類似判定のしきい値（max-diff）: {max_diff}  /  最小ファイルサイズ: {min_size} バイト")
+    run_czkawka(roots, json_path, max_diff, min_size)
     groups = parse_groups(json_path)
     json_path.unlink(missing_ok=True)
 
     if not groups:
-        print("完全一致の重複は見つかりませんでした。")
+        print("類似画像は見つかりませんでした。")
         return
 
     # 計画（各グループ1つ残す）
@@ -321,15 +356,16 @@ def main():
 
     # 一覧表示
     print("\n" + "=" * 56)
-    print(f"完全一致の重複グループ: {len(plan)} 件")
+    print(f"類似画像グループ: {len(plan)} 件")
     print("=" * 56)
     for i, (keeper, movers) in enumerate(plan, 1):
-        print(f"\n[{i}] 残す : {keeper}")
+        print(f"\n[{i}] 残す : {keeper}  ({_size_of(keeper) / 1024:.0f} KB)")
         for m in movers:
-            print(f"    対象 : {m}")
+            print(f"    対象 : {m}  ({_size_of(m) / 1024:.0f} KB)")
     mb = tbytes / (1024 * 1024)
     print("\n" + "=" * 56)
-    print(f"対象の重複 {total} 件 / 解放見込み 約 {mb:.1f} MB（各グループ1つは必ず残します）")
+    print(f"対象の画像 {total} 件 / 解放見込み 約 {mb:.1f} MB"
+          "（各グループでサイズ最大の1枚は必ず残します）")
 
     # アクション
     movers_all = [m for _k, ms in plan for m in ms]
