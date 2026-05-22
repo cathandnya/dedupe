@@ -40,6 +40,10 @@ CZKAWKA_BIN = os.environ.get("CZKAWKA_BIN", "czkawka_cli")
 KEEP_STRATEGY = "largest-size"   # 各グループで「ファイルサイズが最大」のものを残す
 DEFAULT_MAX_DIFF = 5             # czkawka image の max-difference デフォルト
 DEFAULT_MIN_SIZE = 16384         # czkawka image の minimal-file-size デフォルト
+# 知覚ハッシュアルゴリズム。Blockhash は「とても似た画像」を見つけるのに強く、
+# JPEG の再保存・リサイズによる差にも頑健（czkawka デフォルトの Gradient は
+# 再保存版を取りこぼしやすい）。
+HASH_ALG = "Blockhash"
 
 
 # ---------- czkawka 実行 & 結果パース ----------
@@ -50,6 +54,7 @@ def run_czkawka(roots, json_path, max_diff=DEFAULT_MAX_DIFF, min_size=DEFAULT_MI
            "-d", *[str(r) for r in roots],
            "-s", str(max_diff),
            "-m", str(min_size),
+           "-g", HASH_ALG,
            "-N",
            "-p", str(json_path)]
     try:
