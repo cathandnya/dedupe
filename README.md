@@ -64,6 +64,18 @@ python3 dedupe.py --max-diff 10 ~/Pictures ~/Downloads
 python3 dedupe.py
 ```
 
+## Finder のクイックアクション
+
+`dedupe.workflow` を入れると、Finder でフォルダを右クリックして「クイックアクション」→「dedupe」から実行できます。ターミナルは開かず、確認なしで隔離（`--action quarantine`）まで進み、終わると通知が出ます。
+
+```sh
+ln -s "$PWD/dedupe.workflow" ~/Library/Services/dedupe.workflow
+```
+
+- 複数のフォルダを選んだ場合は、フォルダごとに別々に処理します。
+- 出力の全文は `~/Library/Logs/dedupe-service.log` に追記されます。
+- ワークフローの中では `dedupe.py`・`python3`・`czkawka_cli` をフルパスで指定しています（`/Users/nya/Documents/Development/dedupe/dedupe.py`、`/opt/homebrew/bin/python3`、`~/.cargo/bin/czkawka_cli`）。場所が違う環境では、Automator で開いて書き換えてください。
+
 ## 動作の流れ
 
 1. スキャンするディレクトリを指定
