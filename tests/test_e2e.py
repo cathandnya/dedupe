@@ -157,6 +157,22 @@ class E2EScanTest(unittest.TestCase):
         finally:
             self._cleanup(tmp, scan_dir)
 
+        # --- --action quarantine: 入力なしでアクション1と同じ結果になる ---
+        tmp, scan_dir, other = self._build_scan_dir(source)
+        try:
+            rc, out, err = _run_dedupe(
+                ["--action", "quarantine", *self._scan_args(scan_dir)], "")
+            self.assertEqual(rc, 0, f"[{source.name}] 異常終了: {err}")
+            remaining = {p.name for p in scan_dir.iterdir()}
+            self.assertEqual(remaining, {"a_large.jpg", other},
+                             f"[{source.name}] --action quarantine 後に残ったファイルが想定と違う: {remaining}")
+            qdir = scan_dir.parent / (scan_dir.name + "_duplicated")
+            quarantined = {p.name for p in qdir.rglob("*") if p.is_file()}
+            self.assertEqual(quarantined, {"a_mid.jpg", "a_small.jpg"},
+                             f"[{source.name}] 隔離されたファイルが想定と違う: {quarantined}")
+        finally:
+            self._cleanup(tmp, scan_dir)
+
         # --- アクション3: 完全削除（n で中止 → y で削除）---
         tmp, scan_dir, other = self._build_scan_dir(source)
         try:
@@ -225,6 +241,11 @@ class CliArgsTest(unittest.TestCase):
         rc, out, err = _run_dedupe(["--bogus", "/tmp"], stdin_text="")
         self.assertEqual(rc, 1)
         self.assertIn("不明なオプション", out + err)
+
+    def test_invalid_action_rejected(self):
+        rc, out, err = _run_dedupe(["--action", "delete", "/tmp"], stdin_text="")
+        self.assertEqual(rc, 1)
+        self.assertIn("--action", out + err)
 
     def test_missing_directory_rejected(self):
         rc, out, err = _run_dedupe(["/nonexistent/path/xyz"], stdin_text="")

@@ -160,15 +160,20 @@ def send_to_trash(path):
 # ---------- 対話 ----------
 
 def parse_args():
-    """コマンドライン引数を (max_diff, min_size, [ディレクトリ...]) に分解する。"""
+    """コマンドライン引数を (max_diff, min_size, action, [ディレクトリ...]) に分解する。
+
+    action は --action の値を、ask_action() と同じ番号（"1" または "2"）にしたもの。
+    指定されなければ None（対話で選ぶ）。
+    """
     max_diff = DEFAULT_MAX_DIFF
+    action = None
     min_size = DEFAULT_MIN_SIZE
     dirs = []
     argv = sys.argv[1:]
     i = 0
     while i < len(argv):
         a = argv[i]
-        for name in ("--max-diff", "--min-size"):
+        for name in ("--max-diff", "--min-size", "--action"):
             val = None
             if a == name:
                 if i + 1 >= len(argv):
@@ -181,6 +186,8 @@ def parse_args():
             if val is not None:
                 if name == "--max-diff":
                     max_diff = _parse_max_diff(val)
+                elif name == "--action":
+                    action = _parse_action(val)
                 else:
                     min_size = _parse_min_size(val)
                 break
@@ -189,7 +196,17 @@ def parse_args():
                 sys.exit(f"不明なオプションです: {a}")
             dirs.append(a)
             i += 1
-    return max_diff, min_size, dirs
+    return max_diff, min_size, action, dirs
+
+
+# --action で指定できるアクション。完全削除は確認なしで実行させないため含めない。
+ACTION_NAMES = {"quarantine": "1", "trash": "2"}
+
+
+def _parse_action(raw):
+    if raw not in ACTION_NAMES:
+        sys.exit(f"--action には {' / '.join(ACTION_NAMES)} のいずれかを指定してください: {raw}")
+    return ACTION_NAMES[raw]
 
 
 def _parse_max_diff(raw):
@@ -323,7 +340,7 @@ def do_delete(movers):
 
 
 def main():
-    max_diff, min_size, dirs = parse_args()
+    max_diff, min_size, action, dirs = parse_args()
     roots = ask_directories(dirs)
     for r in roots:
         if not r.is_dir():
@@ -374,7 +391,7 @@ def main():
 
     # アクション
     movers_all = [m for _k, ms in plan for m in ms]
-    choice = ask_action()
+    choice = action or ask_action()
     if choice == "4":
         print("何もせず終了します。")
         return
